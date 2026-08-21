@@ -40,6 +40,28 @@ kobo/restore-after-firmware.sh --package ~/Downloads/OCP-KFMon-1.4.6-191-gca3186
 
 `--help` on either script lists the same flags.
 
+## NickelMenu vanished after exiting KOReader
+
+This is a known bug: leaving KOReader with **Bluetooth still on** (typical when you just tried a page-turner) can reboot the device and **uninstall NickelMenu**. KOReader itself is still there; only the Nickel hook is gone.
+
+Restore it:
+
+```bash
+kobo/restore-after-firmware.sh --nickelmenu
+```
+
+Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File kobo\restore-after-firmware.ps1 -NickelMenu
+```
+
+Eject, unplug, wait for the install reboot. NickelMenu should be back in the main menu, including **KOReader (direct)**.
+
+Until that bug is gone: if Bluetooth is on in KOReader, leave with **Reboot**, not **Exit**. Turn Bluetooth off before you quit if you can.
+
+If a file named `uninstall` exists in `.adds/nm/`, the script deletes it (that file tells NickelMenu to remove itself).
+
 ## What the script does
 
 - Finds the `KOBOeReader` volume (or `--mount`).

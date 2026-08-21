@@ -10,13 +10,15 @@ param(
     [string]$Package,
     [string]$IndexUrl = "https://storage.gra.cloud.ovh.net/v1/AUTH_2ac4bfee353948ec8ea7fd1710574097/kfmon-pub/kfmon.html",
     [string]$CacheDir = $(Join-Path $HOME ".cache\kobo-ocp"),
-    [switch]$NoNickelMenuDirect
+    [switch]$NoNickelMenuDirect,
+    [switch]$NickelMenu
 )
 
 $ErrorActionPreference = "Stop"
 $ScriptName = Split-Path -Leaf $PSCommandPath
 $ExcludeLine = 'ExcludeSyncFolders=(calibre|\\.(?!kobo|adobe|calibre).+|([^.][^/]*/)+\\..+)'
 $NickelMenuLine = 'menu_item:main:KOReader (direct):cmd_spawn:quiet:exec /mnt/onboard/.adds/koreader/koreader.sh'
+$NickelMenuUrl = "https://github.com/pgaskin/NickelMenu/releases/latest/download/KoboRoot.tgz"
 
 function Show-Help {
     @"
@@ -40,11 +42,13 @@ Options:
   -IndexUrl URL           Package index (default: NiLuJe kfmon-pub listing)
   -CacheDir PATH          Where to store downloaded zips
   -NoNickelMenuDirect     Do not write the durable NickelMenu launcher
+  -NickelMenu             Reinstall NickelMenu (use after it vanishes from the Kobo menu)
 
 Examples:
   $ScriptName
   $ScriptName -DryRun
   $ScriptName -Check
+  $ScriptName -NickelMenu
   $ScriptName -Mount E:\
   $ScriptName -Package `$HOME\Downloads\OCP-KFMon-1.4.6-191-gca31869.zip
 "@
@@ -124,6 +128,7 @@ if (-not (Test-Path (Join-Path $kobo ".kobo"))) {
 
 $conf = Join-Path $kobo ".kobo\Kobo\Kobo eReader.conf"
 $nmFile = Join-Path $kobo ".adds\nm\koreader-direct"
+$nmUninstall = Join-Path $kobo ".adds\nm\uninstall"
 
 if ($Check) {
     $kr = if (Test-Path (Join-Path $kobo ".adds\koreader\koreader.sh")) { "yes" } else { "no" }
@@ -140,6 +145,60 @@ if ($Check) {
     Write-Output "NickelMenu direct launcher: $nm"
     Write-Output "KFMon icon: $png"
     Write-Output "Staged KoboRoot.tgz: $root"
+    exit 0
+}
+
+if ($NickelMenu) {
+    $nmPkgName = "NickelMenu-KoboRoot.tgz"
+    $nmPkgUrl = $NickelMenuUrl
+    if ($Package) {
+        if (-not (Test-Path -LiteralPath $Package)) {
+            Fail 1 "Package not found: $Package`n  $ScriptName -NickelMenu -Package C:\path\KoboRoot.tgz"
+        }
+        $nmPkgName = Split-Path -Leaf $Package
+        $nmPkgUrl = $Package
+    }
+    if ($DryRun) {
+        Write-Output "dry-run: no files will be written"
+        Write-Output "mount: $kobo"
+        Write-Output "package: $nmPkgName (NickelMenu)"
+        Write-Output "package_url: $nmPkgUrl"
+        Write-Output "would_write: $(Join-Path $kobo '.kobo\KoboRoot.tgz')"
+        Write-Output "would_remove: $nmUninstall"
+        if (-not $NoNickelMenuDirect) {
+            Write-Output "would_write: $nmFile"
+        }
+        Write-Output "next: eject and unplug; wait for the NickelMenu install reboot"
+        exit 0
+    }
+    if (-not $Package) {
+        New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
+        $Package = Join-Path $CacheDir $nmPkgName
+        Write-Output "downloading $nmPkgUrl"
+        Invoke-WebRequest -UseBasicParsing -Uri $nmPkgUrl -OutFile $Package
+    }
+    Write-Output "preventing Nickel from scanning hidden directories"
+    Ensure-Excludes -Conf $conf
+    if (Test-Path -LiteralPath $nmUninstall) {
+        Write-Output "removing NickelMenu uninstall marker"
+        Remove-Item -LiteralPath $nmUninstall -Force
+    }
+    if (-not $NoNickelMenuDirect) {
+        Write-Output "writing durable NickelMenu launcher (survives the next firmware update)"
+        $nmDir = Split-Path -Parent $nmFile
+        if (-not (Test-Path $nmDir)) { New-Item -ItemType Directory -Path $nmDir | Out-Null }
+        Set-Content -LiteralPath $nmFile -Value $NickelMenuLine -NoNewline
+        Add-Content -LiteralPath $nmFile -Value ""
+    }
+    $koboRoot = Join-Path $kobo ".kobo\KoboRoot.tgz"
+    Write-Output "installing NickelMenu"
+    Copy-Item -Force -LiteralPath $Package -Destination $koboRoot
+    Write-Output "restored: NickelMenu ($nmPkgName)"
+    Write-Output "mount: $kobo"
+    Write-Output "kobo_root: $koboRoot"
+    Write-Output "nickelmenu: $nmFile"
+    Write-Output "next: eject and unplug the Kobo; wait for it to install the update and reboot"
+    Write-Output "note: if Bluetooth is on in KOReader, leave via Reboot, not Exit, or NickelMenu can vanish again"
     exit 0
 }
 

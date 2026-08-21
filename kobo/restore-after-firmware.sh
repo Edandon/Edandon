@@ -4,26 +4,32 @@ set -euo pipefail
 
 SCRIPT_NAME="$(basename "$0")"
 INDEX_URL_DEFAULT="https://storage.gra.cloud.ovh.net/v1/AUTH_2ac4bfee353948ec8ea7fd1710574097/kfmon-pub/kfmon.html"
+NICKELMENU_URL_DEFAULT="https://github.com/pgaskin/NickelMenu/releases/latest/download/KoboRoot.tgz"
 EXCLUDE_LINE='ExcludeSyncFolders=(calibre|\\.(?!kobo|adobe|calibre).+|([^.][^/]*/)+\\..+)'
 NICKELMENU_LINE='menu_item:main:KOReader (direct):cmd_spawn:quiet:exec /mnt/onboard/.adds/koreader/koreader.sh'
 
 INDEX_URL="${INDEX_URL_DEFAULT}"
+NICKELMENU_URL="${NICKELMENU_URL_DEFAULT}"
 MOUNT=""
 PACKAGE=""
 CACHE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/kobo-ocp"
 DRY_RUN=0
 CHECK=0
 WRITE_NICKELMENU=1
+RESTORE_NICKELMENU=0
 
 usage() {
   cat <<EOF
-Restore KFMon after a Kobo firmware update.
+Restore KFMon after a Kobo firmware update, or reinstall NickelMenu.
 
 A stock Kobo firmware update overwrites the startup script KFMon patches, so
 the One-Click Package icon (and any NickelMenu entries that call KFMon) stop
 launching KOReader. KOReader itself is usually still on the device. This
 script reinstalls the small OCP-KFMon package, restores Nickel's hidden-folder
 excludes, and writes a NickelMenu launcher that does not depend on KFMon.
+
+Exiting KOReader with Bluetooth still on can also uninstall NickelMenu. Use
+--nickelmenu to put the menu back (do not Exit next time; Reboot instead).
 
 Usage:
   ${SCRIPT_NAME} [options]
@@ -33,10 +39,11 @@ Options:
   --dry-run               Print the plan; write nothing
   --check                 Report device state; write nothing
   --mount PATH            Use PATH instead of auto-detecting KOBOeReader
-  --package PATH          Use a local OCP-KFMon-*.zip instead of downloading
+  --package PATH          Local OCP-KFMon-*.zip, or NickelMenu KoboRoot.tgz with --nickelmenu
   --index-url URL         Package index (default: NiLuJe kfmon-pub listing)
   --cache-dir PATH        Where to store downloaded zips (default: ~/.cache/kobo-ocp)
   --no-nickelmenu-direct  Do not write the durable NickelMenu launcher
+  --nickelmenu            Reinstall NickelMenu (use after it vanishes from the Kobo menu)
 
 Exit codes:
   0  success
@@ -47,6 +54,7 @@ Examples:
   ${SCRIPT_NAME}
   ${SCRIPT_NAME} --dry-run
   ${SCRIPT_NAME} --check
+  ${SCRIPT_NAME} --nickelmenu
   ${SCRIPT_NAME} --mount /media/KOBOeReader
   ${SCRIPT_NAME} --package ~/Downloads/OCP-KFMon-1.4.6-191-gca31869.zip
 EOF
@@ -234,6 +242,10 @@ while [[ $# -gt 0 ]]; do
       WRITE_NICKELMENU=0
       shift
       ;;
+    --nickelmenu)
+      RESTORE_NICKELMENU=1
+      shift
+      ;;
     *)
       die 1 "Unknown option: $1
   ${SCRIPT_NAME} --help"
@@ -254,9 +266,72 @@ fi
 
 CONF="${KOBO}/.kobo/Kobo/Kobo eReader.conf"
 NM_FILE="${KOBO}/.adds/nm/koreader-direct"
+NM_UNINSTALL="${KOBO}/.adds/nm/uninstall"
+
+apply_onboard_fixes() {
+  log "preventing Nickel from scanning hidden directories"
+  ensure_excludes "${CONF}"
+  grep -Fq -- "${EXCLUDE_LINE}" "${CONF}" || die 1 "Nickel config update was ineffective."
+  if [[ -f "${NM_UNINSTALL}" ]]; then
+    log "removing NickelMenu uninstall marker"
+    rm -f -- "${NM_UNINSTALL}"
+  fi
+  if [[ "${WRITE_NICKELMENU}" -eq 1 ]]; then
+    log "writing durable NickelMenu launcher (survives the next firmware update)"
+    write_nickelmenu "${NM_FILE}"
+  fi
+}
 
 if [[ "${CHECK}" -eq 1 ]]; then
   print_check "${KOBO}"
+  exit 0
+fi
+
+if [[ "${RESTORE_NICKELMENU}" -eq 1 ]]; then
+  NM_PKG_URL="${NICKELMENU_URL}"
+  NM_PKG_NAME="NickelMenu-KoboRoot.tgz"
+  if [[ -n "${PACKAGE}" ]]; then
+    [[ -f "${PACKAGE}" ]] || die 1 "Package not found: ${PACKAGE}
+  ${SCRIPT_NAME} --nickelmenu --package /path/to/KoboRoot.tgz"
+    NM_PKG_NAME="$(basename -- "${PACKAGE}")"
+    NM_PKG_URL="${PACKAGE}"
+  fi
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    cat <<EOF
+dry-run: no files will be written
+mount: ${KOBO}
+package: ${NM_PKG_NAME} (NickelMenu)
+package_url: ${NM_PKG_URL}
+would_write: ${KOBO}/.kobo/KoboRoot.tgz
+would_remove: ${NM_UNINSTALL}
+EOF
+    if [[ "${WRITE_NICKELMENU}" -eq 1 ]]; then
+      echo "would_write: ${NM_FILE}"
+    fi
+    echo "next: eject and unplug; wait for the NickelMenu install reboot"
+    exit 0
+  fi
+  if [[ -z "${PACKAGE}" ]]; then
+    mkdir -p -- "${CACHE_DIR}"
+    PACKAGE="${CACHE_DIR}/${NM_PKG_NAME}"
+    log "downloading ${NM_PKG_URL}"
+    tmp="${PACKAGE}.partial"
+    download_url "${NM_PKG_URL}" "${tmp}"
+    mv -- "${tmp}" "${PACKAGE}"
+  fi
+  apply_onboard_fixes
+  log "installing NickelMenu"
+  cp -- "${PACKAGE}" "${KOBO}/.kobo/KoboRoot.tgz"
+  [[ -f "${KOBO}/.kobo/KoboRoot.tgz" ]] || die 1 "Failed to stage NickelMenu KoboRoot.tgz."
+  sync "${KOBO}" 2>/dev/null || sync
+  cat <<EOF
+restored: NickelMenu (${NM_PKG_NAME})
+mount: ${KOBO}
+kobo_root: ${KOBO}/.kobo/KoboRoot.tgz
+nickelmenu: ${NM_FILE}
+next: eject and unplug the Kobo; wait for it to install the update and reboot
+note: if Bluetooth is on in KOReader, leave via Reboot, not Exit, or NickelMenu can vanish again
+EOF
   exit 0
 fi
 
@@ -317,14 +392,7 @@ if [[ -z "${PACKAGE}" ]]; then
   fi
 fi
 
-log "preventing Nickel from scanning hidden directories"
-ensure_excludes "${CONF}"
-grep -Fq -- "${EXCLUDE_LINE}" "${CONF}" || die 1 "Nickel config update was ineffective."
-
-if [[ "${WRITE_NICKELMENU}" -eq 1 ]]; then
-  log "writing durable NickelMenu launcher (survives the next firmware update)"
-  write_nickelmenu "${NM_FILE}"
-fi
+apply_onboard_fixes
 
 log "installing ${OCP_NAME}"
 unzip -o "${PACKAGE}" -d "${KOBO}" >/dev/null

@@ -94,6 +94,7 @@ HELP_EC=$?
 assert_exit 0 "${HELP_EC}" "--help exits 0"
 assert_contains "${HELP_OUT}" "Examples:" "--help includes Examples"
 assert_contains "${HELP_OUT}" "--dry-run" "--help documents --dry-run"
+assert_contains "${HELP_OUT}" "--nickelmenu" "--help documents --nickelmenu"
 assert_contains "${HELP_OUT}" "restore-after-firmware.sh" "--help shows invocation"
 
 set +e
@@ -165,6 +166,33 @@ ZIP_HTTP_NAME="OCP-KFMon-1.4.6-test.zip"
 make_index_html "${INDEX}" "file://${ZIP}" "deadbeef"
 RESOLVE_OUT="$("${SCRIPT}" --dry-run --mount "${FAKE}" --index-url "file://${INDEX}")"
 assert_contains "${RESOLVE_OUT}" "OCP-KFMon-" "--dry-run resolves OCP-KFMon from index"
+
+NM="${WORKDIR}/nm-kobo"
+make_fake_kobo "${NM}"
+mkdir -p "${NM}/.adds/nm"
+printf 'pending\n' > "${NM}/.adds/nm/uninstall"
+NM_TGZ="${WORKDIR}/KoboRoot.tgz"
+printf 'nickelmenu-root\n' > "${NM_TGZ}"
+
+NM_DRY="$("${SCRIPT}" --nickelmenu --dry-run --mount "${NM}" --package "${NM_TGZ}")"
+assert_contains "${NM_DRY}" "NickelMenu" "--nickelmenu dry-run mentions NickelMenu"
+if [[ -f "${NM}/.kobo/KoboRoot.tgz" ]]; then
+  echo "FAIL: --nickelmenu --dry-run wrote KoboRoot.tgz"
+  FAILS=$((FAILS + 1))
+fi
+if [[ ! -f "${NM}/.adds/nm/uninstall" ]]; then
+  echo "FAIL: --nickelmenu --dry-run deleted uninstall marker"
+  FAILS=$((FAILS + 1))
+fi
+
+"${SCRIPT}" --nickelmenu --mount "${NM}" --package "${NM_TGZ}" >/dev/null
+assert_file "${NM}/.kobo/KoboRoot.tgz" "--nickelmenu stages KoboRoot.tgz"
+assert_file_contains "${NM}/.kobo/KoboRoot.tgz" "nickelmenu-root" "--nickelmenu copies the NickelMenu tarball"
+assert_file "${NM}/.adds/nm/koreader-direct" "--nickelmenu writes launcher"
+if [[ -f "${NM}/.adds/nm/uninstall" ]]; then
+  echo "FAIL: --nickelmenu left .adds/nm/uninstall in place"
+  FAILS=$((FAILS + 1))
+fi
 
 if [[ "${FAILS}" -ne 0 ]]; then
   echo
